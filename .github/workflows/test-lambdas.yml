@@ -1,0 +1,76 @@
+name: Test Lambda Functions
+
+on:
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      test_intrinio:
+        description: 'Test Intrinio Data Downloader'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  AWS_REGION: us-west-2
+  S3_BUCKET: plasmaartifact
+  STACK_NAME_INTRI: intrinio-data-downloader
+
+jobs:
+  test-intrinio:
+    if: ${{ github.event.inputs.test_intrinio != 'false' }}
+    runs-on: ubuntu-latest
+    environment: test
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Test Intrinio Data Downloader Function
+      run: |
+        # Check if function exists
+        if aws lambda get-function --function-name "IntrinioDataDownloader-test" --region "$AWS_REGION" >/dev/null 2>&1; then
+          echo "Testing existing Intrinio Data Downloader function..."
+          
+          # Test the function
+          aws lambda invoke \
+            --function-name "IntrinioDataDownloader-test" \
+            --payload '{"test": true}' \
+            --region "$AWS_REGION" \
+            intrinio-test-response.json
+            
+          # Check response
+          if [ -f intrinio-test-response.json ]; then
+            echo "✅ Intrinio Data Downloader test completed"
+            cat intrinio-test-response.json
+            rm -f intrinio-test-response.json
+          else
+            echo "❌ Intrinio Data Downloader test failed"
+            exit 1
+          fi
+        else
+          echo "⚠️ Intrinio Data Downloader test function not found, skipping test"
+        fi
+
+
+  cleanup:
+    needs: [test-intrinio]
+    runs-on: ubuntu-latest
+    if: always()
+    
+    steps:
+    - name: Clean up test files
+      run: |
+        rm -f *-test-response.json

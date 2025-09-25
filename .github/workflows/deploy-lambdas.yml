@@ -1,0 +1,259 @@
+name: Deploy Lambda Functions
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'prod'
+        type: choice
+        options:
+        - dev
+        - staging
+        - prod
+      deploy_intrinio:
+        description: 'Deploy Intrinio Data Downloader'
+        required: true
+        default: true
+        type: boolean
+      deploy_get_eft_stock:
+        description: 'Deploy GetEFTandStockTickers'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  AWS_REGION: us-west-2
+  S3_BUCKET: plasmaartifact
+  STACK_NAME_INTRI: intrinio-data-downloader
+  STACK_NAME_GET_EFT: get-eft-stock-tickers-downloader
+
+jobs:
+  deploy-intrinio:
+    if: ${{ github.event.inputs.deploy_intrinio != 'false' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'prod' }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Create deployment package for Intrinio Data Downloader
+      run: |
+        TEMP_DIR=$(mktemp -d)
+        cd "$TEMP_DIR"
+        
+        # Copy Lambda function code
+        cp "$GITHUB_WORKSPACE/aws_lambda_handler.py" .
+        
+        # Install dependencies
+        pip install -r "$GITHUB_WORKSPACE/requirements.txt" -t . --quiet
+        
+        # Create deployment package
+        zip -r "$GITHUB_WORKSPACE/intrinio-deployment-package.zip" . -q
+        
+        # Clean up
+        cd "$GITHUB_WORKSPACE"
+        rm -rf "$TEMP_DIR"
+        
+    - name: Deploy Intrinio Data Downloader Stack
+      run: |
+        # Check if stack exists
+        if aws cloudformation describe-stacks --stack-name "$STACK_NAME_INTRI" --region "$AWS_REGION" >/dev/null 2>&1; then
+          echo "Stack exists, updating..."
+          OPERATION="update-stack"
+        else
+          echo "Stack does not exist, creating..."
+          OPERATION="create-stack"
+        fi
+        
+        # Deploy/update stack
+        aws cloudformation $OPERATION \
+          --stack-name "$STACK_NAME_INTRI" \
+          --template-body file://cloudformation-template.yaml \
+          --parameters \
+              ParameterKey=S3BucketName,ParameterValue="$S3_BUCKET" \
+              ParameterKey=ScheduleExpression,ParameterValue="cron(0 9 * * ? *)" \
+              ParameterKey=Environment,ParameterValue="${{ github.event.inputs.environment || 'prod' }}" \
+              ParameterKey=NotificationEmail,ParameterValue="${{ secrets.NOTIFICATION_EMAIL }}" \
+          --capabilities CAPABILITY_NAMED_IAM \
+          --region "$AWS_REGION" \
+          --output table
+          
+        # Wait for stack operation to complete
+        aws cloudformation wait stack-$OPERATION-complete \
+          --stack-name "$STACK_NAME_INTRI" \
+          --region "$AWS_REGION"
+          
+    - name: Update Intrinio Data Downloader Lambda Code
+      run: |
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME_INTRI" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`IntrinioDataDownloaderFunctionName`].OutputValue' \
+          --output text)
+          
+        aws lambda update-function-code \
+          --function-name "$LAMBDA_FUNCTION_NAME" \
+          --zip-file fileb://intrinio-deployment-package.zip \
+          --region "$AWS_REGION"
+          
+    - name: Test Intrinio Data Downloader Deployment
+      run: |
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME_INTRI" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`IntrinioDataDownloaderFunctionName`].OutputValue' \
+          --output text)
+          
+        # Test the function
+        aws lambda invoke \
+          --function-name "$LAMBDA_FUNCTION_NAME" \
+          --payload '{"test": true}' \
+          --region "$AWS_REGION" \
+          intrinio-test-response.json
+          
+        # Check response
+        if [ -f intrinio-test-response.json ]; then
+          echo "✅ Intrinio Data Downloader test completed"
+          cat intrinio-test-response.json
+          rm -f intrinio-test-response.json
+        else
+          echo "❌ Intrinio Data Downloader test failed"
+          exit 1
+        fi
+
+  deploy-get-eft-stock:
+    if: ${{ github.event.inputs.deploy_get_eft_stock != 'false' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'prod' }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Create deployment package for GetEFTandStockTickers
+      run: |
+        TEMP_DIR=$(mktemp -d)
+        cd "$TEMP_DIR"
+        
+        # Copy Lambda function code
+        cp "$GITHUB_WORKSPACE/getEFTandStockTickers_lambda_handler.py" .
+        
+        # Install dependencies
+        pip install -r "$GITHUB_WORKSPACE/requirements.txt" -t . --quiet
+        
+        # Create deployment package
+        zip -r "$GITHUB_WORKSPACE/get-eft-stock-tickers-deployment-package.zip" . -q
+        
+        # Clean up
+        cd "$GITHUB_WORKSPACE"
+        rm -rf "$TEMP_DIR"
+        
+    - name: Deploy GetEFTandStockTickers Stack
+      run: |
+        # Check if stack exists
+        if aws cloudformation describe-stacks --stack-name "$STACK_NAME_GET_EFT" --region "$AWS_REGION" >/dev/null 2>&1; then
+          echo "Stack exists, updating..."
+          OPERATION="update-stack"
+        else
+          echo "Stack does not exist, creating..."
+          OPERATION="create-stack"
+        fi
+        
+        # Deploy/update stack
+        aws cloudformation $OPERATION \
+          --stack-name "$STACK_NAME_GET_EFT" \
+          --template-body file://cloudformation-template.yaml \
+          --parameters \
+              ParameterKey=S3BucketName,ParameterValue="$S3_BUCKET" \
+              ParameterKey=ScheduleExpression,ParameterValue="cron(0 11 * * ? *)" \
+              ParameterKey=Environment,ParameterValue="${{ github.event.inputs.environment || 'prod' }}" \
+              ParameterKey=NotificationEmail,ParameterValue="${{ secrets.NOTIFICATION_EMAIL }}" \
+          --capabilities CAPABILITY_NAMED_IAM \
+          --region "$AWS_REGION" \
+          --output table
+          
+        # Wait for stack operation to complete
+        aws cloudformation wait stack-$OPERATION-complete \
+          --stack-name "$STACK_NAME_GET_EFT" \
+          --region "$AWS_REGION"
+          
+    - name: Update GetEFTandStockTickers Lambda Code
+      run: |
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME_GET_EFT" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`GetEFTandStockTickersFunctionName`].OutputValue' \
+          --output text)
+          
+        aws lambda update-function-code \
+          --function-name "$LAMBDA_FUNCTION_NAME" \
+          --zip-file fileb://get-eft-stock-tickers-deployment-package.zip \
+          --region "$AWS_REGION"
+          
+    - name: Test GetEFTandStockTickers Deployment
+      run: |
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "$STACK_NAME_GET_EFT" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`GetEFTandStockTickersFunctionName`].OutputValue' \
+          --output text)
+          
+        # Test the function
+        aws lambda invoke \
+          --function-name "$LAMBDA_FUNCTION_NAME" \
+          --payload '{"test": true}' \
+          --region "$AWS_REGION" \
+          get-eft-stock-test-response.json
+          
+        # Check response
+        if [ -f get-eft-stock-test-response.json ]; then
+          echo "✅ GetEFTandStockTickers test completed"
+          cat get-eft-stock-test-response.json
+          rm -f get-eft-stock-test-response.json
+        else
+          echo "❌ GetEFTandStockTickers test failed"
+          exit 1
+        fi
+
+  cleanup:
+    needs: [deploy-intrinio, deploy-get-eft-stock]
+    runs-on: ubuntu-latest
+    if: always()
+    
+    steps:
+    - name: Clean up deployment packages
+      run: |
+        rm -f intrinio-deployment-package.zip
+        rm -f get-eft-stock-tickers-deployment-package.zip
+        rm -f *-test-response.json

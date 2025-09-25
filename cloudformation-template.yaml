@@ -1,0 +1,317 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Intrinio Data Downloader - Lambda function with EventBridge scheduling'
+
+Parameters:
+  S3BucketName:
+    Type: String
+    Description: 'S3 bucket name for storing downloaded data'
+    Default: 'plasmaartifact'
+  
+  
+  ScheduleExpression:
+    Type: String
+    Description: 'EventBridge schedule expression (cron format)'
+    Default: 'cron(0 9 * * ? *)'  # Daily at 9 AM UTC
+  
+  Environment:
+    Type: String
+    Description: 'Environment name'
+    Default: 'prod'
+    AllowedValues: ['dev', 'staging', 'prod']
+  
+  NotificationEmail:
+    Type: String
+    Description: 'Email address for notifications'
+    Default: 'admin@example.com'
+
+Resources:
+
+  # IAM Role for Lambda function
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'IntrinioDataDownloader-LambdaRole-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:PutObjectAcl
+                  - s3:DeleteObject
+                Resource: !Sub 'arn:aws:s3:::${S3BucketName}/*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::${S3BucketName}'
+        - PolicyName: CloudWatchMetrics
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                Resource: '*'
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:INTRINIO_API_KEY*'
+
+  # Lambda function for Intrinio data downloader
+  IntrinioDataDownloaderFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'IntrinioDataDownloader-${Environment}'
+      Runtime: python3.9
+      Handler: aws_lambda_handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 900  # 15 minutes
+      MemorySize: 1024
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref S3BucketName
+      Code:
+        ZipFile: |
+          # Placeholder - will be replaced with actual code during deployment
+          def lambda_handler(event, context):
+              return {'statusCode': 200, 'body': 'Placeholder function'}
+
+
+  # Lambda function for GetEFTandStockTickers (based on original script)
+  GetEFTandStockTickersFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'GetEFTandStockTickers-${Environment}'
+      Runtime: python3.9
+      Handler: getEFTandStockTickers_lambda_handler.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 600  # 10 minutes
+      MemorySize: 1024
+      Architectures:
+        - arm64
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref S3BucketName
+      Code:
+        ZipFile: |
+          # Placeholder - will be replaced with actual code during deployment
+          def lambda_handler(event, context):
+              return {'statusCode': 200, 'body': 'Placeholder function'}
+
+
+  # EventBridge Rule for Intrinio data downloader scheduling
+  IntrinioDataDownloaderScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'IntrinioDataDownloader-Schedule-${Environment}'
+      Description: 'Daily schedule for Intrinio data downloader'
+      ScheduleExpression: !Ref ScheduleExpression
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt IntrinioDataDownloaderFunction.Arn
+          Id: IntrinioDataDownloaderTarget
+          Input: '{"source": "eventbridge-schedule"}'
+
+
+  # EventBridge Rule for GetEFTandStockTickers scheduling
+  GetEFTandStockTickersScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'GetEFTandStockTickers-Schedule-${Environment}'
+      Description: 'Daily schedule for GetEFTandStockTickers downloader'
+      ScheduleExpression: 'cron(0 11 * * ? *)'  # 11 AM UTC daily
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt GetEFTandStockTickersFunction.Arn
+          Id: GetEFTandStockTickersTarget
+          Input: '{"source": "eventbridge-schedule"}'
+
+  # Permission for EventBridge to invoke Intrinio Data Downloader Lambda
+  IntrinioDataDownloaderInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref IntrinioDataDownloaderFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt IntrinioDataDownloaderScheduleRule.Arn
+
+
+  # Permission for EventBridge to invoke GetEFTandStockTickers Lambda
+  GetEFTandStockTickersInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GetEFTandStockTickersFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt GetEFTandStockTickersScheduleRule.Arn
+
+  # CloudWatch Log Group for Intrinio Data Downloader
+  IntrinioDataDownloaderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/IntrinioDataDownloader-${Environment}'
+      RetentionInDays: 30
+
+
+  # CloudWatch Log Group for GetEFTandStockTickers
+  GetEFTandStockTickersLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/GetEFTandStockTickers-${Environment}'
+      RetentionInDays: 30
+
+  # CloudWatch Alarms for Intrinio Data Downloader
+  IntrinioDataDownloaderErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'IntrinioDataDownloader-Errors-${Environment}'
+      AlarmDescription: 'Intrinio Data Downloader Lambda function errors'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref IntrinioDataDownloaderFunction
+      TreatMissingData: notBreaching
+
+  IntrinioDataDownloaderDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'IntrinioDataDownloader-Duration-${Environment}'
+      AlarmDescription: 'Intrinio Data Downloader Lambda function duration'
+      MetricName: Duration
+      Namespace: AWS/Lambda
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 600000  # 10 minutes in milliseconds
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref IntrinioDataDownloaderFunction
+      TreatMissingData: notBreaching
+
+
+  # CloudWatch Alarms for GetEFTandStockTickers
+  GetEFTandStockTickersErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'GetEFTandStockTickers-Errors-${Environment}'
+      AlarmDescription: 'GetEFTandStockTickers Lambda function errors'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetEFTandStockTickersFunction
+      TreatMissingData: notBreaching
+
+  GetEFTandStockTickersDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'GetEFTandStockTickers-Duration-${Environment}'
+      AlarmDescription: 'GetEFTandStockTickers Lambda function duration'
+      MetricName: Duration
+      Namespace: AWS/Lambda
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 480000  # 8 minutes in milliseconds
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetEFTandStockTickersFunction
+      TreatMissingData: notBreaching
+
+  # SNS Topic for notifications
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'IntrinioDataDownloader-Notifications-${Environment}'
+      DisplayName: 'Intrinio Data Downloader Notifications'
+
+  # SNS Subscription (email)
+  NotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref NotificationTopic
+      Endpoint: !Ref NotificationEmail
+
+
+Outputs:
+  S3BucketName:
+    Description: 'S3 bucket name for downloaded data'
+    Value: !Ref S3BucketName
+    Export:
+      Name: !Sub '${AWS::StackName}-S3Bucket'
+
+  IntrinioDataDownloaderFunctionName:
+    Description: 'Intrinio Data Downloader Lambda function name'
+    Value: !Ref IntrinioDataDownloaderFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-IntrinioDataDownloaderFunction'
+
+  IntrinioDataDownloaderFunctionArn:
+    Description: 'Intrinio Data Downloader Lambda function ARN'
+    Value: !GetAtt IntrinioDataDownloaderFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-IntrinioDataDownloaderFunctionArn'
+
+
+  IntrinioDataDownloaderScheduleRuleArn:
+    Description: 'Intrinio Data Downloader EventBridge rule ARN'
+    Value: !GetAtt IntrinioDataDownloaderScheduleRule.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-IntrinioDataDownloaderScheduleRule'
+
+
+  GetEFTandStockTickersFunctionName:
+    Description: 'GetEFTandStockTickers Lambda function name'
+    Value: !Ref GetEFTandStockTickersFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-GetEFTandStockTickersFunction'
+
+  GetEFTandStockTickersFunctionArn:
+    Description: 'GetEFTandStockTickers Lambda function ARN'
+    Value: !GetAtt GetEFTandStockTickersFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-GetEFTandStockTickersFunctionArn'
+
+  GetEFTandStockTickersScheduleRuleArn:
+    Description: 'GetEFTandStockTickers EventBridge rule ARN'
+    Value: !GetAtt GetEFTandStockTickersScheduleRule.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-GetEFTandStockTickersScheduleRule'
+
+  NotificationTopicArn:
+    Description: 'SNS notification topic ARN'
+    Value: !Ref NotificationTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-NotificationTopic'

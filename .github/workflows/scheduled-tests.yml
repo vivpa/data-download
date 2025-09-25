@@ -1,0 +1,128 @@
+name: Scheduled Lambda Tests
+
+on:
+  schedule:
+    # Run every Monday at 9 AM UTC
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      test_type:
+        description: 'Type of test to run'
+        required: true
+        default: 'full'
+        type: choice
+        options:
+        - full
+        - intrinio-only
+        - etf-stock-only
+
+env:
+  AWS_REGION: us-west-2
+
+jobs:
+  scheduled-test:
+    runs-on: ubuntu-latest
+    environment: prod
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: ${{ env.AWS_REGION }}
+        
+    - name: Test Intrinio Data Downloader
+      if: ${{ github.event.inputs.test_type != 'etf-stock-only' }}
+      run: |
+        echo "Testing Intrinio Data Downloader..."
+        
+        # Get function name from CloudFormation stack
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "intrinio-data-downloader" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`IntrinioDataDownloaderFunctionName`].OutputValue' \
+          --output text 2>/dev/null || echo "")
+          
+        if [ -n "$LAMBDA_FUNCTION_NAME" ]; then
+          echo "Found function: $LAMBDA_FUNCTION_NAME"
+          
+          # Test the function
+          aws lambda invoke \
+            --function-name "$LAMBDA_FUNCTION_NAME" \
+            --payload '{"test": true}' \
+            --region "$AWS_REGION" \
+            intrinio-scheduled-test.json
+            
+          # Check response
+          if [ -f intrinio-scheduled-test.json ]; then
+            echo "✅ Intrinio Data Downloader scheduled test completed"
+            cat intrinio-scheduled-test.json
+            rm -f intrinio-scheduled-test.json
+          else
+            echo "❌ Intrinio Data Downloader scheduled test failed"
+            exit 1
+          fi
+        else
+          echo "⚠️ Intrinio Data Downloader function not found"
+        fi
+        
+    - name: Test ETF/Stock Tickers
+      if: ${{ github.event.inputs.test_type != 'intrinio-only' }}
+      run: |
+        echo "Testing ETF/Stock Tickers..."
+        
+        # Get function name from CloudFormation stack
+        LAMBDA_FUNCTION_NAME=$(aws cloudformation describe-stacks \
+          --stack-name "etf-stock-tickers-downloader" \
+          --region "$AWS_REGION" \
+          --query 'Stacks[0].Outputs[?OutputKey==`ETFStockTickersFunctionName`].OutputValue' \
+          --output text 2>/dev/null || echo "")
+          
+        if [ -n "$LAMBDA_FUNCTION_NAME" ]; then
+          echo "Found function: $LAMBDA_FUNCTION_NAME"
+          
+          # Test the function
+          aws lambda invoke \
+            --function-name "$LAMBDA_FUNCTION_NAME" \
+            --payload '{"test": true}' \
+            --region "$AWS_REGION" \
+            etf-stock-scheduled-test.json
+            
+          # Check response
+          if [ -f etf-stock-scheduled-test.json ]; then
+            echo "✅ ETF/Stock Tickers scheduled test completed"
+            cat etf-stock-scheduled-test.json
+            rm -f etf-stock-scheduled-test.json
+          else
+            echo "❌ ETF/Stock Tickers scheduled test failed"
+            exit 1
+          fi
+        else
+          echo "⚠️ ETF/Stock Tickers function not found"
+        fi
+        
+    - name: Check S3 Output Files
+      run: |
+        echo "Checking S3 output files..."
+        
+        # List recent files in the S3 bucket
+        aws s3 ls s3://plasmaartifact/security_classification/ --recursive --human-readable --summarize
+        
+        # Check for files created in the last 24 hours
+        RECENT_FILES=$(aws s3 ls s3://plasmaartifact/security_classification/ --recursive | awk '$1 >= "'$(date -u -d '1 day ago' '+%Y-%m-%d')'"')
+        
+        if [ -n "$RECENT_FILES" ]; then
+          echo "✅ Recent files found in S3:"
+          echo "$RECENT_FILES"
+        else
+          echo "⚠️ No recent files found in S3"
+        fi
+        
+    - name: Clean up test files
+      if: always()
+      run: |
+        rm -f *-scheduled-test.json
